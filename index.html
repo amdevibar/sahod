@@ -370,6 +370,9 @@ input:disabled,button:disabled{-webkit-text-fill-color:currentColor;opacity:1;cu
 .lockset:disabled .check{opacity:.55}
 .lockset:disabled .nb,.lockset:disabled .x,.lockset:disabled .addrow{display:none}
 .lockbanner{background:var(--soft);color:var(--muted)}
+.grid td.lockcol,.grid th.lockcol{background:#EDEFEB !important;color:var(--muted)}
+.grid .lockcol .money,.grid .lockcol .colhead{color:var(--muted)}
+.grid .lockcol .nb{display:none}
 .donebar{padding:4px 22px 18px}
 .donecheck{font-weight:600}
 .slip.isdone .slip-top{background:#ECEFEA}
@@ -515,6 +518,10 @@ function upcomingIndex(list){
   return i < 0 ? list.length - 1 : i;
 }
 const isPast = k => k < thisMonth();
+/* A finished month is view only, except the last GRACE payrolls before today: those stay editable for late changes. */
+const GRACE = 2;
+function graceSet(){ const t = todayISO(); return new Set(allPayrolls().filter(x => x.date < t).slice(-GRACE).map(x => x.k + ":" + x.pid)); }
+const payLocked = (k, pid, gs) => isPast(k) && !(gs || graceSet()).has(k + ":" + pid);
 const isPastDue = (k, p) => !p.done && !isPast(k) && p.date < todayISO();
 const findItem = (m, name) => m.items.find(x => x.name.trim().toLowerCase() === name.trim().toLowerCase());
 function ordOf(m, p){ const same = m.payrolls.filter(x => x.source === p.source); return same.indexOf(p); }
@@ -530,7 +537,7 @@ const LS = {
   set(k, v){ try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch(e){ return false; } },
   del(k){ try { localStorage.removeItem(k); } catch(e){} }
 };
-const K_DOCS = "sahod:docs", K_DIRTY = "sahod:dirty", K_SHEET = "sahod:sheet", K_TOKEN = "sahod:token", K_SIGNED = "sahod:signedIn", K_PULLED = "sahod:lastPull";
+const K_VIEW = "sahod:view", K_DOCS = "sahod:docs", K_DIRTY = "sahod:dirty", K_SHEET = "sahod:sheet", K_TOKEN = "sahod:token", K_SIGNED = "sahod:signedIn", K_PULLED = "sahod:lastPull";
 const SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const DATA_TAB = "_data", CHUNK = 45000, CHUNK_COLS = 6;
 const pending = new Set(), inflight = new Set();
@@ -571,6 +578,7 @@ function tokenValid(){ return !!token(); }
 function signIn(silent){
   if (!CFG.clientId){ toast("Add your Google client ID to config.js first."); return; }
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  saveView();
   const state = uid6() + uid6(); try { sessionStorage.setItem("sahod:state", state); if (silent) sessionStorage.setItem("sahod:silentAt", String(Date.now())); } catch(e){}
   const p = new URLSearchParams({client_id:CFG.clientId, redirect_uri:redirectUri(), response_type:"token", scope:SCOPE, include_granted_scopes:"true", state});
   if (silent) p.set("prompt", "none");
@@ -840,6 +848,8 @@ function doRender(){
   if (same && S.keepScroll && S.sheetScroll){ S.keepScroll--; const g = scrolls.find(x => x[0] === "grid"); if (g) g[1] = S.sheetScroll.gl; }
   if (same){ for (const [id, l, t] of scrolls){ const el = main.querySelector(`[data-scroll="${id}"]`); if (el){ el.scrollLeft = l; el.scrollTop = t; } } window.scrollTo(0, S.keepScroll !== undefined && S.keepScroll > 0 && S.sheetScroll ? S.sheetScroll.y : sy); }
   S.lastView = viewId;
+  if (S.restore){ const r = S.restore; S.restore = null; requestAnimationFrame(() => { const g = main.querySelector('[data-scroll="grid"]'); if (g && r.gl) g.scrollLeft = r.gl; if (r.y) window.scrollTo(0, r.y); }); }
+  else saveView();
   if (key){ const el = main.querySelector(`[data-key="${CSS.escape(key)}"]`); if (el){ el.focus({preventScroll:true}); if (el.hasAttribute("data-money")) { el.value = el.dataset.raw; el.select?.(); } } }
   if (S.tab === "charts") drawCharts();
 }
@@ -877,7 +887,7 @@ function viewPayday(){
     ${idx !== up ? `<button class="linkbtn" data-act="slip-up">Back to upcoming</button>` : `<span class="muted" style="font-size:14px">${isPastDue(ref.k, p) ? "Not marked done yet" : "Upcoming payroll"}</span>`}
     <button class="iconbtn" data-act="slip" data-d="1" aria-label="Later payroll" ${idx >= list.length-1 ? "disabled" : ""}>${chevR}</button>
   </div>
-  <section class="slip${p.done ? " isdone" : ""}" aria-label="Payroll for ${esc(longDate(p.date))}"><fieldset class="lockset" ${isPast(ref.k) ? "disabled" : ""}>
+  <section class="slip${p.done ? " isdone" : ""}" aria-label="Payroll for ${esc(longDate(p.date))}"><fieldset class="lockset" ${payLocked(ref.k, p.id) ? "disabled" : ""}>
     <div class="slip-top">
       <div class="slip-src"><span>${esc(s.name)}${p.done ? `<span class="pill ok" style="margin-left:8px">Done</span>` : isPastDue(ref.k, p) ? `<span class="pill late" style="margin-left:8px">Past due</span>` : ""}</span><span class="chip">${esc(s.short)}</span></div>
       <div class="slip-count num">${esc(dd.toLocaleDateString("en-US", {month:"short", day:"numeric"}))}</div>
@@ -905,9 +915,9 @@ function viewPayday(){
       <div class="stat"><b>${peso(paidAmt)}</b><span>Paid ${rows.filter(i => p.paid?.[i.id]).length} of ${rows.length}</span></div>
       <div class="stat"><b class="${left < 0 ? "neg" : "pos"}">${peso(left)}</b><span>Left over</span></div>
     </div>
-    <div class="donebar">${isPast(ref.k)
+    <div class="donebar">${payLocked(ref.k, p.id)
       ? `<span class="muted">${monthLabel(ref.k)} is over, so this payroll is view only.</span>`
-      : `<label class="optline donecheck"><input type="checkbox" class="check" data-act="pay-done" data-k="${ref.k}" data-p="${p.id}" ${p.done ? "checked" : ""}> ${p.done ? "Payroll done. You can still edit it this month." : "Mark this payroll as done"}</label>`}</div>
+      : `<label class="optline donecheck"><input type="checkbox" class="check" data-act="pay-done" data-k="${ref.k}" data-p="${p.id}" ${p.done ? "checked" : ""}> ${p.done ? (isPast(ref.k) ? "Payroll done. You can still edit it until two newer payrolls pass." : "Payroll done. You can still edit it this month.") : "Mark this payroll as done"}</label>`}</div>
   </fieldset></section>`;
 }
 
@@ -932,18 +942,22 @@ function viewMonths(){
       <button class="btn" data-act="month-create" data-k="${k}">Set up ${monthLabel(k)}</button></div>`;
   const st = monthStats(m); const notes = m.notes || {};
   const nextRef = (() => { const l = allPayrolls(); const u = l[upcomingIndex(l)]; return u && u.k === k ? u.pid : null; })();
-  const locked = isPast(k);
-  const dc = p => p.done ? " pdone" : "";
-  const heads = vis(m).map(p => `<th class="${dc(p).trim()}"><button class="colhead${p.id === nextRef ? " next" : ""}" data-act="edit-payroll" data-k="${k}" data-p="${p.id}"><b>${esc(dayLabel(p.date))}</b><span class="chip">${esc(src(p.source).short)}</span>${p.done ? `<span class="donetag">Done</span>` : ""}</button></th>`).join("");
+  const past = isPast(k); const gs = graceSet();
+  const plk = pid => payLocked(k, pid, gs);
+  const open = vis(m).filter(p => !plk(p.id));
+  const locked = past && !open.length;
+  const dis = pid => plk(pid) ? " disabled" : "";
+  const dc = p => (p.done ? " pdone" : "") + (past && !locked && plk(p.id) ? " lockcol" : "");
+  const heads = vis(m).map(p => `<th class="${dc(p).trim()}"><button class="colhead${p.id === nextRef ? " next" : ""}" data-act="edit-payroll" data-k="${k}" data-p="${p.id}"${dis(p.id)}><b>${esc(dayLabel(p.date))}</b><span class="chip">${esc(src(p.source).short)}</span>${p.done ? `<span class="donetag">Done</span>` : ""}</button></th>`).join("");
   const cells = fn => vis(m).map(fn).join("");
   const cellTd = (pid, ref, inner) => {
     const nk = `${pid}:${ref}`, ck = `${k}|${nk}`, note = notes[nk]; const pp = m.payrolls.find(x => x.id === pid);
-    return `<td class="cell${pp && pp.done ? " pdone" : ""}${note ? " hasnote" : ""}${S.activeCell === ck ? " act" : ""}" data-cell="${ck}">${inner}<button type="button" class="nb" data-act="note" data-k="${k}" data-nk="${nk}" aria-label="${note ? "Edit note" : "Add note"}"${note ? ` title="${esc(note)}"` : ""}>${noteIcon}</button></td>`;
+    return `<td class="cell${pp ? dc(pp) : ""}${note ? " hasnote" : ""}${S.activeCell === ck ? " act" : ""}" data-cell="${ck}">${inner}<button type="button" class="nb" data-act="note" data-k="${k}" data-nk="${nk}" aria-label="${note ? "Edit note" : "Add note"}"${note ? ` title="${esc(note)}"` : ""}${dis(pid)}>${noteIcon}</button></td>`;
   };
   const itemRows = m.items.map(i => {
     const tot = vis(m).reduce((t,p) => t + (+i.amounts[p.id]||0), 0);
-    return `<tr><th class="rowhead"><button class="namebtn" data-act="edit-item" data-k="${k}" data-i="${i.id}">${esc(i.name)}${i.recurring === false ? `<span class="oneoff">one-off</span>` : ""}</button></th>
-      ${cells(p => cellTd(p.id, i.id, moneyInput(`cell:${k}:${p.id}:${i.id}`, "cell", i.amounts[p.id], `data-k="${k}" data-p="${p.id}" data-i="${i.id}" aria-label="${esc(i.name)}, ${esc(dayLabel(p.date))}"`)))}
+    return `<tr><th class="rowhead"><button class="namebtn" data-act="edit-item" data-k="${k}" data-i="${i.id}"${past ? " disabled" : ""}>${esc(i.name)}${i.recurring === false ? `<span class="oneoff">one-off</span>` : ""}</button></th>
+      ${cells(p => cellTd(p.id, i.id, moneyInput(`cell:${k}:${p.id}:${i.id}`, "cell", i.amounts[p.id], `data-k="${k}" data-p="${p.id}" data-i="${i.id}" aria-label="${esc(i.name)}, ${esc(dayLabel(p.date))}"${dis(p.id)}`)))}
       <td class="total num">${tot ? fmt(tot) : ""}</td></tr>`;
   }).join("");
   return bar + `
@@ -954,20 +968,20 @@ function viewMonths(){
     <div class="sum"><span>Allocated</span><b>${peso(st.alloc)}</b></div>
   </div>
   <div class="zoombar" role="group" aria-label="Table zoom"><button class="zbtn" data-act="zoom" data-d="-1" aria-label="Zoom out">−</button><button class="zbtn zval" data-act="zoom-reset" aria-label="Reset zoom">${Math.round(gridZoom * 100)}%</button><button class="zbtn" data-act="zoom" data-d="1" aria-label="Zoom in">+</button></div>
-  ${locked ? `<p class="banner lockbanner">${monthLabel(k)} is over, so it's view only.</p>` : ""}
+  ${locked ? `<p class="banner lockbanner">${monthLabel(k)} is over, so it's view only.</p>` : past ? `<p class="banner lockbanner">${monthLabel(k)} is over. You can still edit the ${open.map(p => esc(dayLabel(p.date))).join(" and ")} payroll${open.length === 1 ? "" : "s"}.</p>` : ""}
   <div class="gridwrap" data-scroll="grid"><fieldset class="lockset" ${locked ? "disabled" : ""}><table class="grid num${locked ? " locked" : ""}" style="zoom:${gridZoom}">
     <thead><tr><th class="rowhead">${vis(m).length} payrolls</th>${heads}<th class="total">Total</th></tr></thead>
     <tbody>
-      <tr class="salary"><th class="rowhead">Salary</th>${cells(p => cellTd(p.id, "salary", moneyInput(`psal:${k}:${p.id}`, "p-salary", p.salary, `data-k="${k}" data-p="${p.id}" aria-label="Salary, ${esc(dayLabel(p.date))}"`)))}<td class="total">${fmt(st.income)}</td></tr>
-      <tr class="savings"><th class="rowhead">Savings</th>${cells(p => cellTd(p.id, "savings", moneyInput(`psav:${k}:${p.id}`, "p-savings", p.savings, `data-k="${k}" data-p="${p.id}" aria-label="Savings, ${esc(dayLabel(p.date))}"`)))}<td class="total pos">${fmt(st.saved)}</td></tr>
+      <tr class="salary"><th class="rowhead">Salary</th>${cells(p => cellTd(p.id, "salary", moneyInput(`psal:${k}:${p.id}`, "p-salary", p.salary, `data-k="${k}" data-p="${p.id}" aria-label="Salary, ${esc(dayLabel(p.date))}"${dis(p.id)}`)))}<td class="total">${fmt(st.income)}</td></tr>
+      <tr class="savings"><th class="rowhead">Savings</th>${cells(p => cellTd(p.id, "savings", moneyInput(`psav:${k}:${p.id}`, "p-savings", p.savings, `data-k="${k}" data-p="${p.id}" aria-label="Savings, ${esc(dayLabel(p.date))}"${dis(p.id)}`)))}<td class="total pos">${fmt(st.saved)}</td></tr>
       <tr class="left"><th class="rowhead">Projected savings</th>${cells(p => { const l = leftOf(m,p); return `<td class="${l < 0 ? "neg" : ""}${dc(p)}">${fmt(l)}</td>`; })}<td class="total">${fmt(st.left)}</td></tr>
-      ${(() => { const ch = chainTotals(totalsStart())[k]; return `<tr class="ptotal"><th class="rowhead">Projected total savings</th>${cells(() => "<td></td>")}<td class="total ptcell">${ch ? moneyInput(`mptot:${k}`, "m-ptotal", ch.proj, `data-k="${k}" ${ch.ovr ? 'data-ovr="1" title="Your own amount. Clear it to go back to automatic."' : ""} aria-label="Projected total savings for ${monthLabel(k)}"`) : `<span class="muted" title="Starts ${shortMonth(totalsStart())}">–</span>`}</td></tr>`; })()}
+      ${(() => { const ch = chainTotals(totalsStart())[k]; return `<tr class="ptotal"><th class="rowhead">Projected total savings</th>${cells(() => "<td></td>")}<td class="total ptcell">${ch ? moneyInput(`mptot:${k}`, "m-ptotal", ch.proj, `data-k="${k}" ${ch.ovr ? 'data-ovr="1" title="Your own amount. Clear it to go back to automatic."' : ""} aria-label="Projected total savings for ${monthLabel(k)}"${past ? " disabled" : ""}`) : `<span class="muted" title="Starts ${shortMonth(totalsStart())}">–</span>`}</td></tr>`; })()}
       <tr class="gap"><th class="rowhead"></th>${cells(() => "<td></td>")}<td></td></tr>
       ${itemRows || `<tr><th class="rowhead muted">No items yet</th>${cells(() => "<td></td>")}<td class="total"></td></tr>`}
       <tr class="alloc"><th class="rowhead">Allocated</th>${cells(p => `<td class="${dc(p).trim()}">${fmt(itemsTotal(m,p.id))}</td>`)}<td class="total">${fmt(st.alloc)}</td></tr>
     </tbody>
   </table></fieldset></div>
-  ${locked ? notesList(m) : `<div class="gridtools">
+  ${past ? notesList(m) : `<div class="gridtools">
     <form class="addrow" data-form="month-add-item" data-k="${k}">
       <input name="name" list="itemnames" placeholder="New item, e.g. Internet" autocomplete="off" aria-label="New item name" required>
       <button class="btn small">Add item</button>
@@ -1474,7 +1488,7 @@ document.addEventListener("change", e => {
   }
   const a = el.dataset && el.dataset.act; if (!a) return;
   const {k, p, i} = el.dataset;
-  if (k && isPast(k) && ["cell","paid","p-salary","p-savings","sv-plan","sv-done","m-ptotal","pay-done"].includes(a)){ toast(`${monthLabel(k)} is over and can't be edited.`); render(); return; }
+  if (k && isPast(k) && ["cell","paid","p-salary","p-savings","sv-plan","sv-done","m-ptotal","pay-done"].includes(a) && (a === "m-ptotal" || !p || payLocked(k, p))){ toast(`${monthLabel(k)} is over and can't be edited.`); render(); return; }
   if (a === "pay-done"){ const pr = P(k,p); if (el.checked) pr.done = true; else delete pr.done; if (el.checked){ S.slipRef = {k, pid:p}; toast(`${dayLabel(pr.date)} payroll marked done`); } touch(k); return; }
   if (a === "cell"){ const it = M(k).items.find(x => x.id === i); const v = parseNum(el.value); el.dataset.raw = v || ""; if (v) it.amounts[p] = v; else if (S.tab === "payday") it.amounts[p] = 0; else delete it.amounts[p]; touch(k); }
   else if (a === "paid"){ const pr = P(k,p); pr.paid = pr.paid || {}; if (el.checked) pr.paid[i] = true; else delete pr.paid[i]; touch(k); }
@@ -1503,7 +1517,7 @@ document.addEventListener("click", e => {
     case "close": closeSheet(); break;
     case "slip": { const list = allPayrolls(); const n = list[S.slipIdx + +b.dataset.d]; if (n) S.slipRef = {k:n.k, pid:n.pid}; render(); break; }
     case "slip-up": S.slipRef = null; render(); break;
-    case "unassign": if (isPast(k)) break; { const it = M(k).items.find(x => x.id === i); delete it.amounts[p]; const pr = P(k,p); if (pr.paid) delete pr.paid[i]; touch(k); break; }
+    case "unassign": if (payLocked(k, p)) break; { const it = M(k).items.find(x => x.id === i); delete it.amounts[p]; const pr = P(k,p); if (pr.paid) delete pr.paid[i]; touch(k); break; }
     case "note": noteSheet(k, b.dataset.nk); break;
     case "pick-add": { const inp = dlg.querySelector('input[name="pick"]'); const v = inp && inp.value; const base = dlg.querySelector('input[name="date"]').value;
       if (!v){ toast("Choose a date first."); break; } if (v <= base){ toast("Pick a date after the first payroll."); break; }
@@ -1517,7 +1531,7 @@ document.addEventListener("click", e => {
     case "month-create": createMonth(k); render(); break;
     case "month-del-ask": monthDelSheet(S.monthKey); break;
     case "month-del": delete S.months[k]; save("m-" + k); closeSheet(); S.slipRef = null; toast(`${monthLabel(k)} deleted`); render(); break;
-    case "edit-payroll": if (isPast(k)) break; payrollSheet(k, p); break;
+    case "edit-payroll": if (payLocked(k, p)) break; payrollSheet(k, p); break;
     case "add-payroll": payrollSheet(k, null); break;
     case "del-payroll": if (arm(b, "Tap again to delete")){ const m = M(k); m.payrolls = m.payrolls.filter(x => x.id !== p); m.items.forEach(it => delete it.amounts[p]); if (m.notes) for (const nk of Object.keys(m.notes)) if (nk.startsWith(p + ":")) delete m.notes[nk]; closeSheet(); S.slipRef = null; touch(k); } break;
     case "edit-item": if (isPast(k)) break; itemSheet(k, i); break;
@@ -1554,6 +1568,7 @@ document.addEventListener("submit", e => {
   const f = e.target; const t = f.dataset.form; if (!t) return; e.preventDefault();
   const fd = new FormData(f); const {k, p, i} = f.dataset;
   if (t === "slip-add"){
+    if (payLocked(k, p)){ toast(`${monthLabel(k)} is over and can't be edited.`); return; }
     const name = String(fd.get("name") || "").trim(); if (!name) return;
     const m = M(k); let it = findItem(m, name);
     if (!it){ it = {id:newId(m.items, "i"), name, amounts:{}}; m.items.push(it); }
@@ -1692,10 +1707,24 @@ document.addEventListener("submit", e => {
   }
 });
 
-/* Return to "now" whenever the app is reopened, and pick up changes from other devices. */
+/* Remember the screen you're on, so reopening the app (or coming back from Google sign-in) returns to it. */
+function saveView(){
+  if (!S.ready) return;
+  const g = main.querySelector('[data-scroll="grid"]');
+  LS.set(K_VIEW, {tab:S.tab, monthKey:S.monthKey, slipRef:S.slipRef, y:window.scrollY, gl:g ? g.scrollLeft : 0});
+}
+function restoreView(){
+  const v = LS.get(K_VIEW, null); if (!v || !["payday","dash","months","charts"].includes(v.tab)) return;
+  S.tab = v.tab;
+  S.monthKey = v.monthKey && /^\d{4}-\d{2}$/.test(v.monthKey) ? v.monthKey : null;
+  S.slipRef = v.slipRef && v.slipRef.k && v.slipRef.pid ? v.slipRef : null;
+  S.restore = {y:+v.y || 0, gl:+v.gl || 0};
+}
+window.addEventListener("pagehide", saveView);
+/* Pick up changes from other devices when the app is reopened. The screen you were on stays as it was. */
 document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden"){ saveView(); return; }
   if (document.visibilityState !== "visible" || !S.ready) return;
-  if (!dlg.open && !editing()){ S.slipRef = null; S.monthKey = null; render(); }
   if (!navigator.onLine || !sheetId()) return;
   if (tokenValid()){ sync(); pull(true); }
   else if (LS.get(K_SIGNED, false) && !dlg.open && !editing() && silentAllowed()) signIn(true);
@@ -1784,7 +1813,8 @@ function boot(){
   const auth = handleAuthReturn();
   const hasLocal = loadLocal();
   if (!CFG.clientId || !sheetId() || !hasLocal){ S.ready = false; viewSetup(auth && auth.error && auth.error !== "access_denied" ? "Google sign-in didn't finish. Try again." : ""); setStatus(""); return; }
-  /* Open straight away from this phone's copy. */
+  /* Open straight away from this phone's copy, on the screen you were last on. */
+  restoreView();
   S.ready = true; render(); showSyncState();
   if (!navigator.onLine) return;
   if (tokenValid()){ sync(); pull(true); return; }

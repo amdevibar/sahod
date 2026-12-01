@@ -1,6 +1,6 @@
 /* Sahod offline support.
    Change VERSION whenever you upload new files, so phones fetch the new copy. */
-const VERSION = "sahod-4";
+const VERSION = "sahod-5";
 const SHELL = [
   "./", "index.html", "config.js", "manifest.json",
   "lib/chart.umd.min.js",
